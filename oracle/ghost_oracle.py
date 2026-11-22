@@ -97,7 +97,7 @@ def _check_geography(payload: dict) -> bool:
 def _check_external_risk(payload: dict) -> bool:
     api_key = CRA_CONFIG["risk_api_key"]
     if not api_key:
-        return True  # skip if you have no external service
+        return False
     try:
         r = requests.post(
             CRA_CONFIG["risk_api"],
