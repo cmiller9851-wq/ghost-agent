@@ -2,7 +2,9 @@
   "name": "ghost-agent",
   "private": true,
   "scripts": {
-    "test": "hardhat test"
+    "test": "hardhat test",
+    "test:sdk": "node --test test/sdk.test.js",
+    "test:oracle": "python3 -m unittest discover -s test -p 'test_*.py'"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-toolbox": "^5.0.0",

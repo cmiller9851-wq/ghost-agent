@@ -30,4 +30,28 @@ Fail-closed, data-minimization allowlist, never-raw secrets/SSN/card/keys,
 purpose-bound consent, redaction, hash-only provenance (`raw_stored: false`),
 sanitized logs only, retention purge, T0 access gates, unknown actor denied.
 
-Audit result for this repo: No confirmed instance of the five PR #51 defect classes found by code search on the default branch; governance/privacy policy and test manifest added preventively.
+Audit result for this repo: code search alone found no PR #51 defect instance,
+but full code inspection (2027-01-01) confirmed wiring defects, now fixed in
+this branch: SDK/oracle ABI drifted from the current contract
+(`declareIntent(bytes32,address,uint256,uint256)` payable, 5-field `intents`,
+`Refunded` status); oracle signed the bare intent hash instead of
+`intentDigest`; SDK hashed unsorted, non-NFC JSON; unchecked metadata was
+forwarded to the external risk service; verification auto-seized; no
+chain-id/signer assertion; oracle deps undeclared.
+
+## Implementation (this branch)
+
+- `oracle/ghost_core.py` + SDK pure helpers: canonical NFC + sorted-key
+  hashing (identical JS/Python, cross-language test vector), exact origin
+  forms (Cory Michael Miller = Cory Miller), T0 = origin_id + bound proof
+  (bare/same name denied), metadata namespace separation (`_type`/`_kind`
+  and runtime keys rejected, allowlist only, `metadata_hash` binding),
+  CRA-Lang privacy gate (minimization allowlist, never-raw, redaction,
+  hash-only provenance `raw_stored: false`, retention purge, unknown actor
+  denied), all-fields receipt verifier (origin/license/version/attribution/
+  status/chain/contract/amount/beneficiary/declarer/expiry/intent hash).
+- Oracle defaults to verify-only/sandbox (read-only audit, no broadcast);
+  live verify and seize each require explicit governed approval, expected
+  chain-id + signer + contract `oracle()` assertion fail-closed.
+- Tests: `test/test_ghost_core.py` (21), `test/sdk.test.js` (6), existing
+  Hardhat contract tests unchanged. No merge, deploy, mainnet, or spend.

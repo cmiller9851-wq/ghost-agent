@@ -1,0 +1,5 @@
+# Oracle runtime deps (versions are floors; pin in deployment lockfile)
+web3>=6.0,<8
+eth-account>=0.10,<1
+apscheduler>=3.10,<4
+requests>=2.31,<3
