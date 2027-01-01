@@ -1,68 +1,88 @@
 # oracle/cra_audit.py – Containment Reflexion Audit (CRA) checks
+# Read-only: auditing a payload never signs, sends, or seizes. External
+# risk forwarding goes through the CRA-Lang privacy gate (allowlist,
+# bound metadata only, never-raw, hash-only provenance) and fails closed
+# when unconfigured. No import-time network or chain access.
 
-import requests
-from datetime import datetime, timezone
-from ghost_oracle import w3
+import os
+import time
+
+try:
+    from .ghost_core import GhostError, privacy_gate, validate_intent_payload
+except ImportError:  # direct script / test path
+    from ghost_core import GhostError, privacy_gate, validate_intent_payload
 
 CRA_CONFIG = {
     "allowed_countries": {"US", "CA", "GB", "DE"},
-    "max_amount_wei": 10**18,
+    "max_amount_wei": 10**18,  # 1 ETH demo limit
     "time_window_seconds": 300,
-    "risk_api": "https://api.riskservice.io/check",
-    "risk_api_key": None
+    "risk_api": os.getenv("RISK_API_URL", ""),
 }
 
-def fetch_intent_payload(intent_hash: bytes) -> dict:
-    url = f"https://your-backend.example.com/intents/{w3.to_hex(intent_hash)}"
-    resp = requests.get(url, timeout=5)
-    resp.raise_for_status()
-    return resp.json()
 
-def _check_timestamp(payload: dict) -> bool:
-    ts = datetime.fromisoformat(payload["timestamp"]).replace(tzinfo=timezone.utc)
-    age = (datetime.now(timezone.utc) - ts).total_seconds()
-    return age <= CRA_CONFIG["time_window_seconds"]
+def _check_timestamp(payload, now=None):
+    ts = payload.get("timestamp", 0)
+    if isinstance(ts, str):
+        from datetime import datetime, timezone
+        ts = datetime.fromisoformat(ts.replace("Z", "+00:00")).replace(
+            tzinfo=timezone.utc).timestamp()
+    age = (time.time() if now is None else now) - int(ts)
+    return 0 <= age <= CRA_CONFIG["time_window_seconds"]
 
-def _check_amount(payload: dict) -> bool:
+
+def _check_amount(payload):
     amount = int(payload.get("amountWei", 0))
-    return amount <= CRA_CONFIG["max_amount_wei"]
+    return 0 < amount <= CRA_CONFIG["max_amount_wei"]
 
-def _check_geography(payload: dict) -> bool:
-    country = payload.get("originCountry", "").upper()
-    return country in CRA_CONFIG["allowed_countries"]
 
-def _check_external_risk(payload: dict) -> bool:
-    api_key = CRA_CONFIG["risk_api_key"]
-    if not api_key:
-        return True
+def _check_geography(payload):
+    return str(payload.get("originCountry", "")).upper() in CRA_CONFIG["allowed_countries"]
+
+
+def _check_external_risk(payload, *, poster=None):
+    """Forward only the privacy-gated allowlist. Unbound/unchecked metadata
+    is rejected by the gate before anything leaves the process. No risk
+    service configured means fail closed, not skip."""
+    api_key = os.getenv("RISK_API_KEY", "")
+    if not api_key or not CRA_CONFIG["risk_api"]:
+        return False
     try:
-        resp = requests.post(
+        gated = privacy_gate(payload, purpose="risk-check", actor="oracle")
+    except GhostError:
+        return False
+    try:
+        if poster is None:
+            import requests
+            poster = requests.post
+        resp = poster(
             CRA_CONFIG["risk_api"],
-            json={"intentHash": w3.to_hex(payload["intentHash"]), "metadata": payload.get("metadata", {})},
+            json=gated["forward"],
             headers={"Authorization": f"Bearer {api_key}"},
-            timeout=5
+            timeout=5,
         )
         resp.raise_for_status()
-        score = resp.json().get("riskScore", 0)
-        return score < 70
-    except Exception as e:
-        print(f"⚠️ External risk check failed: {e}")
+        return resp.json().get("riskScore", 100) < 70
+    except Exception:
         return False
 
-def perform_cra_audit(intent_hash: bytes) -> bool:
+
+def audit_payload(payload, *, now=None, poster=None):
+    """Run all CRA checks on an already-fetched payload. Pure/read-only
+    apart from the optional gated risk call. Returns (ok, checks)."""
     try:
-        payload = fetch_intent_payload(intent_hash)
-        checks = {
-            "timestamp": _check_timestamp(payload),
-            "amount": _check_amount(payload),
-            "geography": _check_geography(payload),
-            "externalRisk": _check_external_risk(payload)
-        }
-        for name, passed in checks.items():
-            print(f" → CRA [{name}]: {'✅' if passed else '❌'}")
-            if not passed:
-                return False
-        return True
-    except Exception as exc:
-        print(f"❌ CRA audit error for {w3.to_hex(intent_hash)}: {exc}")
-        return False
+        validate_intent_payload(payload)
+    except (GhostError, TypeError, ValueError):
+        return False, {"bound_metadata": False}
+    checks = {
+        "bound_metadata": True,
+        "timestamp": _check_timestamp(payload, now=now),
+        "amount": _check_amount(payload),
+        "geography": _check_geography(payload),
+        "externalRisk": _check_external_risk(payload, poster=poster),
+    }
+    return all(checks.values()), checks
+
+
+def perform_cra_audit(payload, *, now=None, poster=None):
+    ok, _checks = audit_payload(payload, now=now, poster=poster)
+    return ok
